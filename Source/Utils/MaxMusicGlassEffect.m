@@ -4,6 +4,7 @@
 
 static const void *MaxMusicGlassEffectViewKey = &MaxMusicGlassEffectViewKey;
 static const void *MaxMusicGlassOriginalBackgroundKey = &MaxMusicGlassOriginalBackgroundKey;
+static const void *MaxMusicGlassOriginalClipsToBoundsKey = &MaxMusicGlassOriginalClipsToBoundsKey;
 
 BOOL MaxMusicNativeGlassAvailable(void) {
     Class glassClass = NSClassFromString(@"UIGlassEffect");
@@ -59,6 +60,11 @@ void MaxMusicApplyNativeGlassToView(UIView *view, CGFloat cornerRadius, UIColor 
             view.backgroundColor = savedBackground == [NSNull null] ? nil : savedBackground;
             objc_setAssociatedObject(view, MaxMusicGlassOriginalBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        NSNumber *savedClipsToBounds = objc_getAssociatedObject(view, MaxMusicGlassOriginalClipsToBoundsKey);
+        if (savedClipsToBounds) {
+            view.clipsToBounds = savedClipsToBounds.boolValue;
+            objc_setAssociatedObject(view, MaxMusicGlassOriginalClipsToBoundsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         return;
     }
 
@@ -68,9 +74,22 @@ void MaxMusicApplyNativeGlassToView(UIView *view, CGFloat cornerRadius, UIColor 
                                  originalBackground ?: [NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
+    // Resolve the radius before the effect view enters the hierarchy so it is
+    // never drawn as a square backdrop while an animation (e.g. minimizing
+    // the full player to the miniplayer) is running.
+    CGFloat radius = cornerRadius > 0 ? cornerRadius : view.layer.cornerRadius;
+    if (radius <= 0) radius = MIN(CGRectGetHeight(view.bounds) * 0.45, 24.0);
+
     if (!glassView) {
         UIVisualEffect *effect = MaxMusicCreateNativeGlassEffect(MaxMusicGlassStyleRegular, tintColor, YES);
         if (!effect) return;
+        if (!objc_getAssociatedObject(view, MaxMusicGlassOriginalClipsToBoundsKey)) {
+            objc_setAssociatedObject(view, MaxMusicGlassOriginalClipsToBoundsKey,
+                                     @(view.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        // Clip the host itself so the square backdrop can never paint outside
+        // the rounded corners while the host is being animated.
+        view.clipsToBounds = YES;
         glassView = [[UIVisualEffectView alloc] initWithEffect:effect];
         // This is a purely visual overlay. It must never participate in the
         // container's Auto Layout or move UIKit's Flex interaction onto the
@@ -79,6 +98,8 @@ void MaxMusicApplyNativeGlassToView(UIView *view, CGFloat cornerRadius, UIColor 
         glassView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         glassView.userInteractionEnabled = NO;
         glassView.clipsToBounds = YES;
+        glassView.layer.cornerRadius = radius;
+        glassView.layer.cornerCurve = kCACornerCurveContinuous;
         glassView.layer.borderWidth = 0.5;
         glassView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.15].CGColor;
         objc_setAssociatedObject(view, MaxMusicGlassEffectViewKey, glassView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -97,8 +118,6 @@ void MaxMusicApplyNativeGlassToView(UIView *view, CGFloat cornerRadius, UIColor 
         [view sendSubviewToBack:glassView];
     }
 
-    CGFloat radius = cornerRadius > 0 ? cornerRadius : view.layer.cornerRadius;
-    if (radius <= 0) radius = MIN(CGRectGetHeight(view.bounds) * 0.45, 24.0);
     glassView.layer.cornerRadius = radius;
     glassView.layer.cornerCurve = kCACornerCurveContinuous;
 }

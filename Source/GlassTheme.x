@@ -1012,6 +1012,7 @@ static const void *MaxMusicMiniBackdropStateKey = &MaxMusicMiniBackdropStateKey;
 // so large background-only subviews are made transparent while Liquid Glass is on, and restored after.
 static const void *MaxMusicMiniGlassKey = &MaxMusicMiniGlassKey;
 static const void *MaxMusicMiniGlassFlagKey = &MaxMusicMiniGlassFlagKey;
+static const void *MaxMusicMiniPlayerOriginalClipsKey = &MaxMusicMiniPlayerOriginalClipsKey;
 
 static void MaxMusicClearMiniPlayerBackdrops(UIView *bar, UIView *node, NSUInteger depth) {
     if (depth > 3) return;
@@ -1074,8 +1075,21 @@ static void MaxMusicApplyYTMMiniPlayerGlass(UIView *player) {
     if (!enabled) {
         [glass removeFromSuperview];
         objc_setAssociatedObject(player, MaxMusicMiniGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSNumber *savedClips = objc_getAssociatedObject(player, MaxMusicMiniPlayerOriginalClipsKey);
+        if (savedClips) {
+            player.clipsToBounds = savedClips.boolValue;
+            objc_setAssociatedObject(player, MaxMusicMiniPlayerOriginalClipsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         MaxMusicRestoreMiniPlayerBackdrops(player);
     } else {
+        if (!objc_getAssociatedObject(player, MaxMusicMiniPlayerOriginalClipsKey)) {
+            objc_setAssociatedObject(player, MaxMusicMiniPlayerOriginalClipsKey,
+                                     @(player.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        // Keep the capsule clipped to the player while it is animated in
+        // during minimize/expand; the glass alone cannot stop YouTube's own
+        // square backdrop from painting outside the rounded corners.
+        player.clipsToBounds = YES;
         if (glass == nil) {
             UIVisualEffect *effect = MaxMusicCreateNativeGlassEffect(MaxMusicGlassStyleRegular, nil, NO);
             if (effect != nil) {
@@ -1142,7 +1156,21 @@ static void MaxMusicRebuildMiniGlassInTree(UIView *view, NSUInteger depth) {
     for (UIView *child in view.subviews.copy) MaxMusicRebuildMiniGlassInTree(child, depth + 1);
 }
 
+// Synchronous re-application (no glass recreate): YouTube repaints its
+// opaque backdrop during the minimize/expand transition, so clearing it
+// must happen in the same run-loop turn, not 0.1-0.6s later when the
+// delayed rebuild below runs and the square backdrop has already shown.
+static void MaxMusicApplyMiniGlassInTree(UIView *view, NSUInteger depth) {
+    if ([NSStringFromClass(view.class) isEqualToString:@"YTMMiniPlayerView"]) {
+        MaxMusicApplyYTMMiniPlayerGlass(view);
+        return;
+    }
+    if (depth > 8) return;
+    for (UIView *child in view.subviews.copy) MaxMusicApplyMiniGlassInTree(child, depth + 1);
+}
+
 static void MaxMusicScheduleMiniGlassRebuild(UIView *root) {
+    if (root != nil && MaxMusicLiquidGlassIsEnabled()) MaxMusicApplyMiniGlassInTree(root, 0);
     __weak UIView *weakRoot = root;
     for (NSNumber *delay in @[@0.1, @0.6]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
